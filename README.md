@@ -42,7 +42,9 @@ leave those certificates valid.
 ## Requirements
 
 - **Computer:** Windows 10, Windows 11 or Windows Server 2016 or later, with Windows PowerShell 5.1
-  (`powershell.exe`), able to reach the AD CS CA and EJBCA over the network.
+  (`powershell.exe`), able to reach the AD CS CA and EJBCA over the network. On Windows Server 2016 and
+  2019 with .NET Framework 4.8, take a package newer than `PkiMigration-1.0.0-0c52742`: the wizards of that
+  package and of every earlier one did not start there.
 - **Account:** the Key Recovery Agent's. The KRA certificates with their private keys and the EJBCA
   administrator's client certificate belong in that account's personal certificate store; on AD CS the
   account needs the role of certificate manager.

@@ -67,6 +67,9 @@ So a migration needs the right to revoke on EJBCA - unless you decide to leave t
 
 - Windows 10, Windows 11, Windows Server 2016 or later, with **Windows PowerShell 5.1** (`powershell.exe`).
   The tool was verified on Windows Server 2025. It is not tested with PowerShell 7.
+  On Windows Server 2016 and 2019 with .NET Framework 4.8, take a package newer than
+  `PkiMigration-1.0.0-0c52742`: the wizards of that package and of every earlier one did not start there
+  (section 10).
 - Nothing has to be installed. The tool uses only what Windows brings along: no `certutil`, no `certreq`,
   no PSPKI, no EJBCA command line.
 - The computer must reach the AD CS CA and the EJBCA server over the network (EJBCA on its HTTPS port,
@@ -612,6 +615,7 @@ waits for EJBCA. How this was measured: `reports/performance-report.md`, section
 | `AD CS (the archived key) did not answer (...); trying again (1 of 2)` | A call failed on the way (a dropped connection, a timeout). | Nothing to do when the next try goes through. Three in a row end the run with that error; `-Resume` continues. |
 | `The process cannot access the file '...jsonl' because it is being used by another process` | Another program has the journal open without allowing writes (a viewer, a scanner). | Close that program. The run itself waits up to five seconds for such a reader. |
 | The trust relationship for the SSL/TLS secure channel could not be established | This computer does not trust EJBCA's certificate. | Trust it - or, in a test environment, tick **Allow untrusted TLS** / give `-AllowUntrustedCertificate`. |
+| A wizard does not start: `XAML parse failed: Cannot set unknown member 'System.Windows.Controls.TextBox.IsReadOnly'` | The package `PkiMigration-1.0.0-0c52742` or an older one, on Windows Server 2016 or 2019 with .NET Framework 4.8: the XAML reader of that combination cannot read `IsReadOnly` on a text box, and those packages had it in their windows. The wizards of this package do not use it. | Take this package (copying its `src\PkiMigration\Gui` is enough). If a wizard of this package does not start either, the message ends with the computer's .NET build in square brackets: report the message with it. |
 
 ---
 

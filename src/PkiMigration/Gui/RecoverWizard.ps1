@@ -246,7 +246,6 @@ $XAML = @'
       <Setter Property="Margin" Value="0,0,18,0"/>
     </Style>
     <Style x:Key="InfoBox" TargetType="TextBox">
-      <Setter Property="IsReadOnly" Value="True"/>
       <Setter Property="Background" Value="#F8FAFC"/>
       <Setter Property="BorderBrush" Value="#E2E8F0"/>
       <Setter Property="FontFamily" Value="Consolas"/>
@@ -399,7 +398,7 @@ $XAML = @'
                     <Button Name="BtnBrowse" Content="Browse..." Style="{StaticResource SecondaryButton}" Margin="8,0,0,0"/>
                   </StackPanel>
                   <TextBlock Grid.Row="2" Grid.Column="0" Style="{StaticResource FieldLabel}" Text="FILE NAME" Margin="0,10,16,6" VerticalAlignment="Center"/>
-                  <TextBox Grid.Row="2" Grid.Column="1" Name="TxtFileName" Width="520" HorizontalAlignment="Left" Margin="0,6,0,0" IsReadOnly="True"/>
+                  <TextBox Grid.Row="2" Grid.Column="1" Name="TxtFileName" Width="520" HorizontalAlignment="Left" Margin="0,6,0,0"/>
                 </Grid>
                 <TextBlock Style="{StaticResource FieldLabel}" Text="KEYSTORE PASSWORD" Margin="0,12,0,4"/>
                 <StackPanel Orientation="Horizontal">
@@ -426,7 +425,7 @@ $XAML = @'
                 <TextBlock Name="P6" FontSize="13" Margin="0,4" Text=""/>
                 <TextBlock Name="P7" FontSize="13" Margin="0,4" Text=""/>
               </StackPanel>
-              <TextBox Grid.Row="1" Name="RunLog" IsReadOnly="True" FontFamily="Consolas" FontSize="11.5"
+              <TextBox Grid.Row="1" Name="RunLog" FontFamily="Consolas" FontSize="11.5"
                        Background="#0B1220" Foreground="#D7E2F0" BorderBrush="#0B1220" Padding="10,8"
                        VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" Margin="0,12,0,0"/>
             </Grid>
@@ -457,8 +456,42 @@ $XAML = @'
 </Window>
 '@
 
+# Every type the XAML names (elements and the types the styles are for) is initialised before the XAML is read.
+# The styles are read before the first element of their type exists. A style that sets a property with a plain
+# string makes WPF look that property up on the type that owns it, and on Windows Server 2016/2019 with .NET
+# Framework 4.8 the reader refuses the property from then on when that lookup came before the owning type was
+# initialised ("Cannot set unknown member 'System.Windows.Controls.TextBox.IsReadOnly'": its owner is the
+# internal TextEditor, which no text box had initialised yet). On 4.8.1 (Windows 11, Server 2025) it parses
+# either way. Having every type initialised first is the known workaround for that reader defect.
+$script:xamlTypes = New-Object 'System.Collections.Generic.List[string]'
+$script:xamlNamespaces = foreach ($asm in @([Windows.Controls.TextBox].Assembly, [Windows.Media.Visual].Assembly, [Windows.DependencyObject].Assembly)) {
+    foreach ($a in $asm.GetCustomAttributes([System.Windows.Markup.XmlnsDefinitionAttribute], $false)) {
+        if ($a.XmlNamespace -eq 'http://schemas.microsoft.com/winfx/2006/xaml/presentation') { [pscustomobject]@{ Assembly = $asm; ClrNamespace = $a.ClrNamespace } }
+    }
+}
+$xamlTypeNames = @([regex]::Matches($XAML, '<([A-Za-z_]\w*)') | ForEach-Object { $_.Groups[1].Value }) +
+    @([regex]::Matches($XAML, 'TargetType="(?:\{x:Type )?([A-Za-z_]\w*)') | ForEach-Object { $_.Groups[1].Value })
+foreach ($name in @($xamlTypeNames | Select-Object -Unique)) {
+    foreach ($ns in $script:xamlNamespaces) {
+        $type = $ns.Assembly.GetType($ns.ClrNamespace + '.' + $name, $false)
+        if ($type) {
+            try { [System.Runtime.CompilerServices.RuntimeHelpers]::RunClassConstructor($type.TypeHandle); $script:xamlTypes.Add($type.FullName) } catch { }
+            break
+        }
+    }
+}
+
+# A parse failure names the computer's .NET build: what the reader accepts depends on it.
 try { $window = [Windows.Markup.XamlReader]::Parse($XAML) }
-catch { Write-Error "XAML parse failed: $($_.Exception.Message)"; exit 2 }
+catch {
+    $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
+    $build = ''
+    try {
+        $release = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -ErrorAction Stop).Release
+        $build = ' [this computer: .NET Framework release key {0}, WPF {1}]' -f $release, [Diagnostics.FileVersionInfo]::GetVersionInfo([Windows.Controls.Control].Assembly.Location).FileVersion
+    } catch { }
+    Write-Error "XAML parse failed: $($e.Message)$build"; exit 2
+}
 
 $required = 'StepTitle','StepHint','StatusText','Step1','Step2','Step3','Step4','Step5',
     'TxtBaseUri','ChkUntrusted','BtnTest','TxtCertFilter','BtnLoadClientCerts','GridClientCert',
@@ -472,6 +505,13 @@ $required = 'StepTitle','StepHint','StatusText','Step1','Step2','Step3','Step4',
 foreach ($n in $required) { if (-not $window.FindName($n)) { Write-Error "Missing control '$n'."; exit 3 } }
 
 function C([string]$name) { $window.FindName($name) }
+
+# Read-only comes from here, never from the XAML: neither an IsReadOnly attribute on a text box nor a setter
+# in a style for text boxes. With IsReadOnly in the XAML, Windows Server 2016/2019 with .NET Framework 4.8
+# stop with "Cannot set unknown member 'System.Windows.Controls.TextBox.IsReadOnly'"; 4.8.1 (Windows 11,
+# Server 2025) parses it. The InfoBox style used to make its text boxes read-only - now this does.
+$script:readOnlyBoxes = 'TxtSelected', 'TxtPlan', 'TxtResult', 'TxtFileName', 'RunLog'
+foreach ($n in $script:readOnlyBoxes) { (C $n).IsReadOnly = $true }
 
 # Optional preset: map control names to values; combo selections are applied once their lists exist.
 # Password boxes are never filled from a file: a keystore password is not something a preset holds.
@@ -523,6 +563,10 @@ if (-not (C 'CmbMatch').SelectedItem) { (C 'CmbMatch').SelectedIndex = 0 }
 
 if ($SelfTest) {
     Write-Output ("SELFTEST OK: parsed XAML with {0} controls" -f $required.Count)
+    $notReadOnly = @($script:readOnlyBoxes | Where-Object { -not (C $_).IsReadOnly })
+    if ($notReadOnly.Count) { Write-Error "Text box(es) meant to be read-only are not: $($notReadOnly -join ', ')"; exit 5 }
+    Write-Output ("SELFTEST OK: {0} text box(es) read-only, set from code" -f $script:readOnlyBoxes.Count)
+    Write-Output ("SELFTEST OK: {0} XAML type(s) initialised before the XAML was read" -f $script:xamlTypes.Count)
     Write-Output ("ModulePath = {0} (exists={1})" -f $ModulePath, (Test-Path -LiteralPath $ModulePath))
     if ($Preset) { Write-Output ("Preset     = {0} (applied {1})" -f $Preset, $presetApplied) }
     exit 0
