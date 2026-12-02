@@ -1,6 +1,6 @@
 # PkiMigration - user manual
 
-Version 1.0.0. For Windows PowerShell 5.1 and EJBCA 9 (verified with EJBCA Community Edition 9.6.3).
+Version 1.0.2. For Windows PowerShell 5.1 and EJBCA 9 (verified with EJBCA Community Edition 9.6.3).
 
 ## Contents
 
@@ -103,6 +103,11 @@ KRA keys.
    - Or import the AD CS CA itself, with its key. This moves the CA's private key into EJBCA.
 
    Importing only the AD CS CA's *certificate* is not enough: such a CA is "not active" in EJBCA.
+   The CA must also have an RSA `keyEncryptKey` bound on its crypto token, and **Enforce key renewal**
+   must be unticked (*CA Functions*, *Certificate Authorities*, *Edit CA*): a recovery issues a new
+   certificate around the same public key that is already on the imported original, and EJBCA refuses
+   that while *Enforce key renewal* is on (unless EJBCA holds the real AD CS CA key and the end entity
+   profile has *Reuse old certificate* ticked). *Enforce unique public keys* can stay ticked.
 3. **The REST certificate API switched on.** Admin Web, *System Configuration*, *Protocol Configuration*,
    *REST*: *REST Certificate Management V2*. The keys are imported over this API. When it is switched
    off, the tool says so and stops before it touches anything; it never falls back to another way.
@@ -210,9 +215,9 @@ powershell -STA -ExecutionPolicy Bypass -File .\src\PkiMigration\Gui\MigrateWiza
 |---|---|
 | **1. Source CA** | Press **Discover CAs**: the CAs of Active Directory are listed. Pick the one whose keys you migrate, or type a CA's configuration (`server\CAName`) when it is not in the list. The source issuer DN is the subject of that CA's certificate; the wizard fills it in as soon as the CA is chosen. **Next** stays blocked until a KRA certificate with a private key is in your store. |
 | **2. Target EJBCA** | Enter the EJBCA URL (for example `https://ejbca.contoso.com:8443`) and pick the administrator certificate. Tick **Allow untrusted TLS** when this computer does not trust the certificate of EJBCA (a self-signed one in a test environment). |
-| **3. Configuration check** | Press **Check EJBCA / detect target CA**. The page shows the EJBCA version and its CAs, selects the CA that has the source issuer DN (only that one can be picked), and says whether you may revoke and whether the REST import is available. *Recovery cert* tells what a recovery will do with the certificate. |
-| **4. Certificates to migrate** | Pick the archival **template**. Narrow the list with **SUBJECT CONTAINS**, press **Load**, then **Select all** - or pick rows one by one (click: only that row, Ctrl+click: add or remove a row, Shift+click: a range); **Clear selection** unpicks everything. A picked row has a blue background. The list shows under which name each key goes to EJBCA (*Planned as*). |
-| **5. Summary** | Review the plan. **Dry run** makes six read-only checks (EJBCA connection, target CA, revoke right, REST import, KRA certificate, source certificates) and imports nothing. **Run** migrates. **Keys checked in parallel after the import** is how many keys the run verifies at the same time (6 unless you change it). |
+| **3. Configuration check** | Press **Check EJBCA / detect target CA**. The page shows the EJBCA version and its CAs, selects the CA that has the source issuer DN (only that one can be picked), and says whether key recovery is enabled in EJBCA System Configuration, whether you may revoke, and whether the REST import is available. *Recovery cert* tells what a recovery will do with the certificate. |
+| **4. Certificates to migrate** | Pick the archival **template** (templates published on the chosen CA are listed first; custom Schema v2/v3/v4 templates are queried by OID). Narrow the list with **FILTER** (matches Subject, UPN, Requester, or Serial), press **Load**, then **Select all** - or pick rows one by one (click: only that row, Ctrl+click: add or remove a row, Shift+click: a range); **Clear selection** unpicks everything. Certificates issued with an empty Subject (SAN-only) are shown with their UPN and Requester. A picked row has a blue background. The list shows under which name each key goes to EJBCA (*Planned as*). |
+| **5. Summary** | Review the plan. **Dry run** makes read-only checks (EJBCA connection, target CA, key recovery, revoke right, recovery certificate, REST import, KRA certificate, source certificates) and imports nothing. **Run** migrates. **Keys checked in parallel after the import** is how many keys the run verifies at the same time (6 unless you change it). |
 | **Running** | How many keys are finished, the progress bar, and under it about how long the run still needs ("About 35 min left - ready at 14:35"). **Cancel** stops the run. |
 | **Results** | The reconciliation: for every key, read from EJBCA, whether its certificate is there (*Migrated*, *Not migrated*, *Present but different* or *Unknown*). **Export report...** writes it as JSON. |
 
@@ -601,6 +606,8 @@ waits for EJBCA. How this was measured: `reports/performance-report.md`, section
 | `No KRA certificate with a private key in CurrentUser\My` | The account has no KRA certificate with its key. | Import the KRA certificate *with its private key* into the personal store of the account you run the tool under. All KRA certificates belong there, expired ones too. |
 | `Could not decrypt the recovery blob (is the matching KRA certificate present, even if expired?)` | The key was archived to another KRA certificate than those in the store. | Add the KRA certificate that was in use when the key was archived. |
 | `EJBCA's REST certificate API is switched off or not usable` | The REST certificate API is disabled on EJBCA (it is off on a fresh installation). | An EJBCA administrator switches it on: Admin Web, *System Configuration*, *Protocol Configuration*, *REST*, *REST Certificate Management V2* - or `ejbca.sh config protocols enable --name 'REST Certificate Management V2'` on the EJBCA host. |
+| `key recovery is DISABLED in EJBCA System Configuration` | *Enable Key Recovery* is not switched on in EJBCA. | An EJBCA administrator switches it on in Admin Web: *System Configuration*, *Basic Configurations*, tick *Enable Key Recovery*, *Save*, and confirms the target CA has an RSA `keyEncryptKey`. |
+| `CertificateCreateException: User '...' is not allowed to use same key as another certificate is using` | The target CA in EJBCA has **Enforce key renewal** turned on. During a recovery EJBCA issues a new certificate around the recovered key, which shares the public key of the original imported certificate, and that CA setting blocks reusing any existing public key even for the same end entity. | In EJBCA Admin Web: *CA Functions*, *Certificate Authorities*, select the CA, *Edit CA*, untick **Enforce key renewal**, *Save*, then retry the recovery. (*Enforce unique public keys* can stay ticked.) |
 | `No EJBCA CA has the source issuer DN` (or, in the wizard, `Target match: Missing`) | EJBCA has no active CA under the subject DN of the AD CS CA. | Create it (section 2.3). The wizard's page 3 helps; the run is refused until it exists. |
 | The administrator certificate `may not revoke` | Every recovery makes EJBCA issue a certificate, which the tool revokes. | Give the administrator the right to revoke end entities - or turn the revocation off (`-KeepIssuedCertificate`, or the tick box) when that is acceptable. |
 | `The original certificate is not on the end entity ... in EJBCA, so no keystore with it can be made` | After the import, EJBCA does not list the original certificate on the end entity. The key counts as failed. | Look where the certificate is (`Get-EjbcaArchivedCertificate -Username <name>`): on another end entity, or the end entity was changed by hand. Fix that and run again with `-Resume`. |
@@ -688,6 +695,7 @@ help text: `Get-Help <name> -Full`.
 | `Revoke-EjbcaIssuedCertificate` | Revokes certificates EJBCA issued for earlier recoveries of one end entity; never the original. |
 | `Get-EjbcaPlaceholderCaProperties`, `New-EjbcaPlaceholderCa`, `Get-EjbcaPlaceholderCaCommand` | The placeholder CA: what to enter in EJBCA, creating it over the EJBCA command line, and the command for it. |
 | `Test-EjbcaAuthorization` | May the administrator revoke on EJBCA? |
+| `Test-EjbcaKeyRecovery` | Is key recovery enabled in EJBCA System Configuration (and is the administrator authorized for `/ra_functionality/keyrecovery`)? |
 | `Test-EjbcaRestAvailability` | Is the REST certificate API switched on? |
 | `Test-EjbcaRecoveryCertificate` | What does a recovery do with the certificate, for an end entity profile? |
 | `Resolve-EjbcaTargetCa` | The EJBCA CA that has the source issuer DN. |

@@ -363,10 +363,11 @@ $XAML = @'
               </StackPanel>
               <DataGrid Grid.Row="1" Name="GridEndEntities" AutoGenerateColumns="False" IsReadOnly="True" Margin="0,10,0,0" SelectionMode="Single">
                 <DataGrid.Columns>
-                  <DataGridTextColumn Header="Subject" Binding="{Binding SubjectDn}" Width="*" MinWidth="260"/>
-                  <DataGridTextColumn Header="End entity" Binding="{Binding Username}" Width="260"/>
-                  <DataGridTextColumn Header="CA" Binding="{Binding CaName}" Width="200"/>
-                  <DataGridTextColumn Header="Status" Binding="{Binding StatusName}" Width="120"/>
+                  <DataGridTextColumn Header="Subject" Binding="{Binding SubjectDn}" Width="*" MinWidth="180"/>
+                  <DataGridTextColumn Header="Subject Alt Name" Binding="{Binding SubjectAltName}" Width="200"/>
+                  <DataGridTextColumn Header="End entity" Binding="{Binding Username}" Width="220"/>
+                  <DataGridTextColumn Header="CA" Binding="{Binding CaName}" Width="160"/>
+                  <DataGridTextColumn Header="Status" Binding="{Binding StatusName}" Width="110"/>
                 </DataGrid.Columns>
               </DataGrid>
               <StackPanel Grid.Row="2" Margin="0,12,0,6">
@@ -603,6 +604,7 @@ $stepText = @{
 $script:step = 0
 $script:testedKey = $null         # the EJBCA URL / certificate / TLS choice of the last passed connection test
 $script:mayRevoke = $null         # ... and whether that certificate may revoke on it ($null: EJBCA did not say)
+$script:keyRecovery = $null       # ... and whether key recovery is enabled on EJBCA (Test-EjbcaKeyRecovery)
 $script:searchedKey = $null       # ... the one the listed end entities and certificates were read from
 $script:job = $null               # the recovery that was started: PS, Handle, Started, Params
 $script:done = $false             # it ended
@@ -736,6 +738,12 @@ function Test-TargetConnection {
     $cas = @(Get-EjbcaCa -BaseUri $uri -ClientCertificate $cert -AllowUntrustedCertificate:$allow)
     # the wizard moves on only for exactly these inputs
     $script:testedKey = Get-TargetKey
+    $kr = Test-EjbcaKeyRecovery -BaseUri $uri -ClientCertificate $cert -AllowUntrustedCertificate:$allow
+    $script:keyRecovery = $kr
+    $krNote = if ($kr.Enabled -eq $false) { ' - WARNING: key recovery is DISABLED in EJBCA System Configuration (enable it in Admin Web: System Configuration -> Basic Configurations -> Enable Key Recovery)' }
+              elseif ($kr.Enabled -eq $true -and $kr.Authorized -eq $false) { ' - WARNING: this certificate is NOT authorized for key recovery on EJBCA (/ra_functionality/keyrecovery)' }
+              elseif ($null -eq $kr.Enabled) { ' - EJBCA did not say whether key recovery is enabled' }
+              else { '' }
     # Every recovery makes EJBCA issue a certificate of its own, which this wizard revokes at once (that is
     # the rule): that needs the right to revoke, known here and not after a key was recovered.
     $mayRevoke = Test-EjbcaAuthorization -Resource '/ra_functionality/revoke_end_entity' -BaseUri $uri -ClientCertificate $cert `
@@ -752,7 +760,7 @@ function Test-TargetConnection {
         Clear-Certificates
         (C 'TxtFindInfo').Text = 'This is not the EJBCA that was searched: search again.'
     }
-    (C 'StatusText').Text = "Connected: EJBCA $ver, $($cas.Count) CA(s)$revokeNote"
+    (C 'StatusText').Text = "Connected: EJBCA $ver, $($cas.Count) CA(s)$krNote$revokeNote"
     Update-NextEnabled
 }
 
@@ -885,8 +893,9 @@ function Test-OwnPassword {
 function Build-Confirm {
     $row = Get-SelectedCertificate
     if (-not $row) { return }
+    $subjText = if ([string]::IsNullOrWhiteSpace([string]$row.SubjectDn)) { '(empty subject)' } else { [string]$row.SubjectDn }
     (C 'TxtSelected').Text = (@(
-        "Subject    : $($row.SubjectDn)",
+        "Subject    : $subjText",
         "End entity : $($row.Username)",
         "Serial     : $($row.SerialNumber)",
         "Valid      : $($row.ValidFrom) UTC to $($row.ValidTo) UTC"
@@ -914,6 +923,12 @@ function Test-Confirm {
     $dir = (C 'TxtFolder').Text.Trim()
     if (-not $dir) { return 'Enter the keystore folder.' }
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return "The keystore folder '$dir' does not exist." }
+    if ($script:keyRecovery -and $script:keyRecovery.Enabled -eq $false) {
+        return 'Key recovery is disabled in EJBCA System Configuration: enable it in Admin Web (System Configuration -> Basic Configurations -> Enable Key Recovery -> Save) and test the connection again (step 1).'
+    }
+    if ($script:keyRecovery -and $script:keyRecovery.Enabled -eq $true -and $script:keyRecovery.Authorized -eq $false) {
+        return 'This certificate is not authorized for key recovery on EJBCA (/ra_functionality/keyrecovery): connect with an authorized certificate (step 1).'
+    }
     # The certificate EJBCA issues is revoked (the rule), and that needs the right to: known since the
     # connection test. Without it the recovery would fail after the key was recovered.
     if ((C 'ChkRevoke').IsChecked -and $script:mayRevoke -eq $false) {

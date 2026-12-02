@@ -104,6 +104,7 @@ function Invoke-PkiMigration {
         $eePassword = $null
         $caName = $null
         $subjectDn = $null
+        $subjectAltName = ''
         try {
             # 1) reference certificate (for verification)
             $reference = $null
@@ -153,13 +154,25 @@ function Invoke-PkiMigration {
                 # 4) set password (prefers SOAP editUser when the WS parameters and CA name are supplied)
                 $step = 'setclearpwd'
                 $caName = if ($item.CaName) { $item.CaName } else { $EjbcaCaName }
-                $subjectDn = if ($reference) { $reference.Subject } else { $item.SubjectDn }
+                $subjectDn = if ($reference) { [string]$reference.Subject } else { [string]$item.SubjectDn }
+                $subjectAltName = ''
+                if ([string]::IsNullOrWhiteSpace($subjectDn) -and $BaseUri -and $ClientCertificate) {
+                    # Empty-subject (SAN-only) certificate: preserve the SAN EJBCA extracted on import.
+                    try {
+                        $eeInfo = Get-EjbcaEndEntity -Username $item.EjbcaUsername -BaseUri $BaseUri -ClientCertificate $ClientCertificate `
+                            -AllowUntrustedCertificate:$AllowUntrustedCertificate -TimeoutSeconds $TimeoutSeconds
+                        if ($eeInfo) {
+                            if ($eeInfo.SubjectAltName) { $subjectAltName = [string]$eeInfo.SubjectAltName }
+                            if ($eeInfo.SubjectDn) { $subjectDn = [string]$eeInfo.SubjectDn }
+                        }
+                    } catch { }
+                }
                 # A recovery needs the end entity re-armed with a password. Unless keystores are delivered
                 # to disk (they are protected with -PfxPassword), it is a one-off random value, as in the
                 # bulk script: nothing can be done with the end entity afterwards.
                 $eePassword = if ($RecoveredPfxDirectory) { $PfxPassword } else { New-PkiMigrationRunPassword }
                 $pwd = Set-EjbcaEndEntityPassword -Username $item.EjbcaUsername -Password $eePassword `
-                    -SubjectDn $subjectDn -BaseUri $BaseUri -ClientCertificate $ClientCertificate `
+                    -SubjectDn ([string]$subjectDn) -SubjectAltName ([string]$subjectAltName) -BaseUri $BaseUri -ClientCertificate $ClientCertificate `
                     -CaName $caName -CertProfile $item.CertProfile -EeProfile $item.EeProfile `
                     -AllowUntrustedCertificate:$AllowUntrustedCertificate -Transport $Transport -TimeoutSeconds $TimeoutSeconds
                 Add-PkiMigrationJournalEntry -Path $JournalPath -Entry @{ RecordType='SetPassword'; EjbcaUsername=$item.EjbcaUsername; Method=$pwd.Method; Success=$pwd.Success; Output=$pwd.Output }
@@ -232,7 +245,8 @@ function Invoke-PkiMigration {
                 # The end entity was just re-armed for a recovery that did not complete: EJBCA leaves it
                 # ready for another attempt, so put it back to GENERATED (as the bulk script does).
                 try {
-                    $lock = Lock-EjbcaEndEntity -Username $item.EjbcaUsername -Password $eePassword -SubjectDn $subjectDn `
+                    $lock = Lock-EjbcaEndEntity -Username $item.EjbcaUsername -Password $eePassword -SubjectDn ([string]$subjectDn) `
+                        -SubjectAltName ([string]$subjectAltName) `
                         -BaseUri $BaseUri -ClientCertificate $ClientCertificate -CaName $caName `
                         -CertProfile $item.CertProfile -EeProfile $item.EeProfile `
                         -AllowUntrustedCertificate:$AllowUntrustedCertificate -TimeoutSeconds $TimeoutSeconds

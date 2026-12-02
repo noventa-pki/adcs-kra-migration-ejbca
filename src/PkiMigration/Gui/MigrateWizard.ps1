@@ -505,8 +505,9 @@ $XAML = @'
                 <StackPanel Orientation="Horizontal">
                   <TextBlock Style="{StaticResource FieldLabel}" Text="TEMPLATE" VerticalAlignment="Center" Margin="0,0,0,0"/>
                   <ComboBox Name="CmbTemplate" Width="260" Margin="8,0,0,0"/>
-                  <TextBlock Style="{StaticResource FieldLabel}" Text="SUBJECT CONTAINS" VerticalAlignment="Center" Margin="18,0,0,0"/>
-                  <TextBox Name="TxtDnFilter" Width="220" Margin="8,0,0,0"/>
+                  <TextBlock Style="{StaticResource FieldLabel}" Text="FILTER" VerticalAlignment="Center" Margin="18,0,0,0"/>
+                  <TextBox Name="TxtDnFilter" Width="220" Margin="8,0,0,0"
+                           ToolTip="Matches Subject, UPN, Requester, or Serial (certificates with an empty Subject are shown and searchable)."/>
                   <Button Name="BtnLoadCerts" Content="Load" Style="{StaticResource PrimaryButton}" Margin="10,0,0,0"/>
                   <Button Name="BtnSelectAll" Content="Select all" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0"
                           ToolTip="Every certificate in the list. Clicking a row selects only that row, Ctrl+click adds or removes a row, Shift+click adds a range."/>
@@ -517,10 +518,12 @@ $XAML = @'
               <DataGrid Grid.Row="1" Name="GridCerts" AutoGenerateColumns="False" IsReadOnly="True" Margin="0,8,0,0"
                         SelectionMode="Extended" SelectionUnit="FullRow">
                 <DataGrid.Columns>
-                  <DataGridTextColumn Header="Serial" Binding="{Binding SerialNumber}" Width="320"/>
-                  <DataGridTextColumn Header="Subject" Binding="{Binding Subject}" Width="*" MinWidth="260"/>
-                  <DataGridTextColumn Header="NotBefore" Binding="{Binding NotBefore}" Width="160"/>
-                  <DataGridTextColumn Header="NotAfter" Binding="{Binding NotAfter}" Width="160"/>
+                  <DataGridTextColumn Header="Serial" Binding="{Binding SerialNumber}" Width="250"/>
+                  <DataGridTextColumn Header="Subject" Binding="{Binding Subject}" Width="*" MinWidth="180"/>
+                  <DataGridTextColumn Header="UPN" Binding="{Binding UPN}" Width="190"/>
+                  <DataGridTextColumn Header="Requester" Binding="{Binding RequesterName}" Width="160"/>
+                  <DataGridTextColumn Header="NotBefore" Binding="{Binding NotBefore}" Width="140"/>
+                  <DataGridTextColumn Header="NotAfter" Binding="{Binding NotAfter}" Width="140"/>
                 </DataGrid.Columns>
               </DataGrid>
             </Grid>
@@ -772,6 +775,7 @@ $script:selected = @()                 # serials of the current selection (refre
 # 33,000 - in a DataGrid as in a ListView; the window is dead meanwhile). The grid only shows what is picked.
 $script:certRows = $null               # the rows of page 4's list, in the order they were loaded
 $script:certTemplate = $null           # ... loaded for this template ('*' is every template)
+$script:certEmptySubjectCount = 0      # how many of $script:certRows have an empty Subject (computed once on load)
 $script:picked = (New-Object 'System.Collections.Generic.HashSet[string]')     # the picked serial numbers
 $script:selectedList = (New-Object 'System.Collections.Generic.List[string]')  # the same, in the order of the list
 $script:selectedAt = (New-Object 'System.Collections.Generic.List[int]')         # ... and their places in the list
@@ -823,8 +827,10 @@ $script:keepIssuedConfirmOverride = $null   # ... and the one about leaving EJBC
 $script:recon = $null                  # a reconciliation in flight
 $script:resultsReady = $false          # a reconciliation has been started (the results page is reachable)
 $script:caList = $null                 # EJBCA CAs of the last config check: Key, List
+$script:keyRecovery = $null            # ... and whether key recovery is enabled on EJBCA: Key, Result
 $script:revokeRight = $null            # ... and whether the certificate may revoke: Key, Allowed
 $script:recoveryCertificate = $null    # ... and what a recovery does with the certificate (Test-EjbcaRecoveryCertificate): Key, IssuerDn, Profile, Result
+$script:archivalTemplates = @{}        # archival templates from AD, keyed by Name (carries Oid/SchemaVersion/DatabaseValue)
 $script:settingTargetBox = $false      # the target CA box is being filled by the wizard: its change is not the operator's pick
 $script:eligibleTarget = $null         # the item of that box that can be the target (what an impossible pick falls back to)
 $script:checkedIssuerDn = $null        # the source issuer DN as the last config check saw it
@@ -1200,6 +1206,11 @@ function Test-RestOff {
     # What the last config check said about EJBCA's REST API for the inputs of this moment (no network).
     [bool]($script:restOff -and $script:restOff.Key -eq (Get-TargetKey))
 }
+function Test-KeyRecoveryRefused {
+    # $true when the last config check for exactly the current inputs found key recovery disabled in
+    # EJBCA System Configuration or this certificate unauthorized for /ra_functionality/keyrecovery.
+    [bool]($script:keyRecovery -and $script:keyRecovery.Key -eq (Get-TargetKey) -and -not $script:keyRecovery.Result.Ok)
+}
 function Show-RestOffAlert {
     # The operator pressed "Check EJBCA": REST is off, so this is where they are told, in a message box.
     if (-not $script:restOff) { return }
@@ -1233,6 +1244,13 @@ function Check-Config {
     if (-not $rest.Available) {
         $script:restOff = @{ Key = (Get-TargetKey); Message = (Get-EjbcaRestOffMessage -BaseUri $uri -StatusCode $rest.StatusCode -ErrorDetail $rest.Error) }
     }
+    # Key recovery must be enabled in EJBCA System Configuration (and this certificate authorized to use it).
+    $kr = Test-EjbcaKeyRecovery -BaseUri $uri -ClientCertificate $cert -AllowUntrustedCertificate:$allow
+    $script:keyRecovery = @{ Key = (Get-TargetKey); Result = $kr }
+    $krText = if ($kr.Enabled -eq $false) { "SWITCHED OFF - $($kr.Detail)" }
+              elseif ($kr.Enabled -eq $true -and $kr.Authorized -eq $false) { "NOT AUTHORIZED - $($kr.Detail)" }
+              elseif ($kr.Enabled -eq $true) { $kr.Detail }
+              else { "not known - $($kr.Detail)" }
     # The source issuer DN is the address of the import and of the recovery. With the command line of step 3
     # at hand, whether the CA that has it is active (and of which type) is read there: the web service does
     # not say. Nothing is read when no CA has the DN; a command line that does not answer changes nothing.
@@ -1304,6 +1322,7 @@ function Check-Config {
     if ($script:caStatusNote) { $info += "CA status      : $($script:caStatusNote)" }
     if ($script:restOff) { $info += "REST import   : SWITCHED OFF - a run needs EJBCA's REST certificate API. Ask an EJBCA administrator to switch it on (the message box says how), then press this button again." }
     else { $info += "REST import   : EJBCA's REST certificate API is enabled (keys are imported over it)" }
+    $info += "Key recovery  : $krText"
     $info += @("Revoke right  : $revokeText", "Recovery cert : $recoveryText")
     (C 'TxtConfigInfo').Text = ($info -join "`r`n")
     if ($script:restOff) { Show-RestOffAlert }
@@ -1311,6 +1330,9 @@ function Check-Config {
         (C 'StatusText').Text = 'Config check: the source issuer DN is not known - enter it on page 1; nothing can be migrated without it'
     } elseif ($script:restOff) {
         (C 'StatusText').Text = 'Config check: EJBCA''s REST certificate API is switched off - ask an EJBCA administrator to switch it on; a run is refused until then'
+    } elseif (-not $kr.Ok) {
+        (C 'StatusText').Text = if ($kr.Enabled -eq $false) { 'Config check: key recovery is SWITCHED OFF in EJBCA System Configuration - enable it in Admin Web, then check again' }
+                                else { 'Config check: this certificate is NOT authorized for key recovery on EJBCA (/ra_functionality/keyrecovery)' }
     } elseif ($r -and $r.Verdict -ne 'Found') {
         (C 'StatusText').Text = "Config check: no usable EJBCA CA matches the source issuer DN ($($r.Verdict))"
     } elseif ($mayRevoke -eq $false -and (Test-RevokeOn)) {
@@ -1720,9 +1742,33 @@ function Complete-PlaceholderCa {
 # --- Step 4: certificates ------------------------------------------------------------
 function Load-Templates {
     # Archival templates for the source CA (AD); '*' = every template (non-archival certs cannot be recovered).
+    # Templates currently published on the chosen CA are ordered first, while other forest archival templates stay
+    # available (a retiring CA may have unpublished its archival template while issued certificates remain in DB).
     (C 'CmbTemplate').Items.Clear()
+    $script:archivalTemplates = @{}
+    $templates = @()
+    try { $templates = @(Get-AdcsArchivalTemplate | Where-Object Archive) } catch { }
+    foreach ($t in $templates) {
+        if ($t.Name) { $script:archivalTemplates[[string]$t.Name] = $t }
+    }
+    $published = @()
+    $cfg = [string](C 'CmbSourceCa').Text
+    if ($cfg -and $script:caByConfig.ContainsKey($cfg)) {
+        $caObj = $script:caByConfig[$cfg]
+        if ($caObj.PSObject.Properties['PublishedTemplates'] -and $caObj.PublishedTemplates) {
+            $published = @($caObj.PublishedTemplates)
+        }
+    }
     $names = @()
-    try { $names = @(Get-AdcsArchivalTemplate | Where-Object Archive | Select-Object -ExpandProperty Name) } catch { }
+    if ($published.Count -gt 0 -and $templates.Count -gt 1) {
+        $pubSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($p in $published) { [void]$pubSet.Add([string]$p) }
+        $onCa = @($templates | Where-Object { $pubSet.Contains([string]$_.Name) } | ForEach-Object { [string]$_.Name })
+        $other = @($templates | Where-Object { -not $pubSet.Contains([string]$_.Name) } | ForEach-Object { [string]$_.Name })
+        $names = @($onCa) + @($other)
+    } else {
+        $names = @($templates | ForEach-Object { [string]$_.Name })
+    }
     foreach ($n in $names) { [void](C 'CmbTemplate').Items.Add($n) }
     [void](C 'CmbTemplate').Items.Add('*')
     Select-PresetCombo 'CmbTemplate' $null
@@ -1809,15 +1855,33 @@ function Load-Certs {
     # the CA's certificate when the discovery gave none), so that one filled from another CA is never carried
     # along - even if the CA box has not lost the focus yet.
     Update-CaInfo
-    $restrict = if ($tpl -eq '*') { 'Disposition=20' } else { "Disposition=20;CertificateTemplate=$tpl" }
-    $rows = Get-CertRows $cfg $restrict 'RequestID,SerialNumber,Subject,NotBefore,NotAfter,Disposition' ("Loading the certificates of $cfg (template $tpl)...")
+    # Schema v2/v3/v4 templates are stored in the AD CS CA database by OID (msPKI-Cert-Template-OID), not by
+    # common name. Resolve the database value before calling ICertView, while keeping the template name for display.
+    $tplQuery = [string]$tpl
+    if ($tplQuery -ne '*' -and $script:archivalTemplates.ContainsKey($tplQuery)) {
+        $tObj = $script:archivalTemplates[$tplQuery]
+        if ($tObj.PSObject.Properties['DatabaseValue'] -and $tObj.DatabaseValue) {
+            $tplQuery = [string]$tObj.DatabaseValue
+        } elseif ($tObj.PSObject.Properties['SchemaVersion'] -and [int]$tObj.SchemaVersion -ge 2 -and $tObj.PSObject.Properties['Oid'] -and $tObj.Oid) {
+            $tplQuery = [string]$tObj.Oid
+        }
+    }
+    $restrict = if ($tpl -eq '*') { 'Disposition=20' } else { "Disposition=20;CertificateTemplate=$tplQuery" }
+    $rows = Get-CertRows $cfg $restrict 'RequestID,SerialNumber,Subject,UPN,RequesterName,NotBefore,NotAfter,Disposition' ("Loading the certificates of $cfg (template $tpl)...")
     if ($null -eq $rows) {
         # Cancelled: the list on screen is the one that was there
         (C 'StatusText').Text = 'Loading the certificate list cancelled - the list is as it was.'
         return $false
     }
     $f = (C 'TxtDnFilter').Text
-    if ($f) { $rows = @($rows | Where-Object { $_.Subject -like "*$f*" }) }
+    if ($f) {
+        $rows = @($rows | Where-Object {
+            $_.Subject -like "*$f*" -or
+            ($_.PSObject.Properties['UPN'] -and $_.UPN -like "*$f*") -or
+            ($_.PSObject.Properties['RequesterName'] -and $_.RequesterName -like "*$f*") -or
+            $_.SerialNumber -like "*$f*"
+        })
+    }
     $grid = C 'GridCerts'
     # The list is handed to the grid as one array (ItemsSource): the grid makes only the rows on screen.
     # (Adding them one by one, it was told about each row.) A new list is a new selection: nothing is picked.
@@ -1826,6 +1890,9 @@ function Load-Certs {
         $grid.ItemsSource = $null
         $script:certRows = $rows
         $script:certTemplate = [string]$tpl
+        $emptyCount = 0
+        if ($rows) { foreach ($r in $rows) { if ([string]::IsNullOrWhiteSpace([string]$r.Subject)) { $emptyCount++ } } }
+        $script:certEmptySubjectCount = $emptyCount
         Reset-PickedSelection
         $grid.ItemsSource = $rows
     } finally { $script:syncingPicks = $false }
@@ -1860,9 +1927,10 @@ function Update-CertSelectionText {
     $n = @($script:certRows).Count
     $k = Get-PickedCount
     $tpl = [string]$script:certTemplate
+    $emptyNote = if ($n -gt 0 -and $script:certEmptySubjectCount -gt 0) { " ($($script:certEmptySubjectCount) with empty subject)" } else { '' }
     if ($n -eq 0) { (C 'TxtCertInfo').Text = "Template '$tpl': no certificate found." }
-    elseif ($k -eq 0) { (C 'TxtCertInfo').Text = "Template '$tpl': $n certificate(s). Select the rows to migrate." }
-    else { (C 'TxtCertInfo').Text = "Template '$tpl': $n certificate(s); $k selected." }
+    elseif ($k -eq 0) { (C 'TxtCertInfo').Text = "Template '$tpl': $n certificate(s)$emptyNote. Select the rows to migrate." }
+    else { (C 'TxtCertInfo').Text = "Template '$tpl': $n certificate(s)$emptyNote; $k selected." }
 }
 function Reset-PickedSelection {
     # Nothing is picked. The serial numbers of the list get their place in it (the list is gone into once).
@@ -2179,7 +2247,13 @@ function Build-Summary {
         'Import method    : REST (bulk, in memory: no keystore is staged, no EJBCA command line is run)',
         ('REST API         : ' + $(if (Test-RestOff) { "SWITCHED OFF - a run is refused until an EJBCA administrator switches it on (step 3: 'Check EJBCA / detect target CA' says how)" }
                                      elseif ($script:caList -and $script:caList.Key -eq (Get-TargetKey)) { 'enabled' }
-                                     else { 'not checked yet (step 3: Check EJBCA / detect target CA)' }))
+                                     else { 'not checked yet (step 3: Check EJBCA / detect target CA)' })),
+        ('Key recovery     : ' + $(if (Test-KeyRecoveryRefused) {
+                                         if ($script:keyRecovery.Result.Enabled -eq $false) { 'SWITCHED OFF - a run is refused until Enable Key Recovery is turned on in EJBCA System Configuration (step 3)' }
+                                         else { 'NOT AUTHORIZED (/ra_functionality/keyrecovery) - a run is refused (step 3)' }
+                                     } elseif ($script:keyRecovery -and $script:keyRecovery.Key -eq (Get-TargetKey)) {
+                                         if ($script:keyRecovery.Result.Enabled -eq $true) { 'enabled in EJBCA System Configuration' } else { 'not known (EJBCA did not answer conclusively)' }
+                                     } else { 'not checked yet (step 3: Check EJBCA / detect target CA)' }))
     )
     # What the last config check said about exactly these inputs (no network); nothing, if there was none.
     $issuer = ((C 'TxtIssuerDn').Text -replace ',\s+', ',').Trim()
@@ -2819,6 +2893,11 @@ function Start-Migration {
     # Keys are imported over EJBCA's REST certificate API. When it is off the wizard asks for it to be switched on;
     # it does not import over the command line instead (that way leaves keystores and passwords on the EJBCA host).
     if (Test-RestOff) { (C 'StatusText').Text = 'Run refused: EJBCA''s REST certificate API is switched off. Ask an EJBCA administrator to switch it on (step 3: ''Check EJBCA / detect target CA'' says how); nothing is imported over the command line instead.'; return $false }
+    if (Test-KeyRecoveryRefused) {
+        (C 'StatusText').Text = if ($script:keyRecovery.Result.Enabled -eq $false) { 'Run refused: key recovery is switched off in EJBCA System Configuration (step 3, Key recovery)' }
+                                else { 'Run refused: this certificate is not authorized for key recovery on EJBCA (/ra_functionality/keyrecovery) (step 3, Key recovery)' }
+        return $false
+    }
     if ($script:sweep) { (C 'StatusText').Text = 'A sweep is in progress - wait for it to finish.'; return $false }
     # How many keys are verified in parallel: what the operator typed (a whole number from 1 to 64), refused here
     # instead of by the bulk script after the window changed to the run page

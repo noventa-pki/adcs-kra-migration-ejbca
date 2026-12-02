@@ -88,6 +88,7 @@ function Test-PkiMigrationPreflight {
     $ejbcaVersion = $null
     $cas = $null
     $target = $null
+    $keyRecovery = $null
     $rest = $null
     $kraCount = 0
     $sourceCaCert = $SourceCaCertificate
@@ -138,6 +139,19 @@ function Test-PkiMigrationPreflight {
         }
     } else {
         Add-Check 'Target CA' $false 'not checked: the EJBCA connection failed'
+    }
+
+    # 2a) Key recovery enabled in EJBCA System Configuration (and admin authorized for /ra_functionality/keyrecovery).
+    if ($wsOk) {
+        try {
+            $keyRecovery = Test-EjbcaKeyRecovery -BaseUri $BaseUri -ClientCertificate $ClientCertificate `
+                -AllowUntrustedCertificate:$AllowUntrustedCertificate -TimeoutSeconds $TimeoutSeconds
+            Add-Check 'Key recovery' ([bool]$keyRecovery.Ok) ([string]$keyRecovery.Detail)
+        } catch {
+            Add-Check 'Key recovery' $true "could not determine whether key recovery is enabled on EJBCA ($($_.Exception.Message))"
+        }
+    } else {
+        Add-Check 'Key recovery' $false 'not checked: the EJBCA connection failed'
     }
 
     # 2b) The right to revoke. Every recovery makes EJBCA issue a certificate of its own, which the run
@@ -237,11 +251,12 @@ function Test-PkiMigrationPreflight {
         Checks          = $checks.ToArray()
         FailedChecks    = @($failed | ForEach-Object { $_.Name })
         MissingSerials  = $missing.ToArray()
-        EjbcaVersion    = $ejbcaVersion
-        EjbcaCas        = $cas
-        TargetCaName    = if ($target) { $target.TargetCaName } else { $null }
-        TargetCaVerdict = if ($target) { $target.Verdict } else { $null }
-        RestAvailable   = if ($rest) { [bool]$rest.Available } else { $null }
-        KraCount        = $kraCount
+        EjbcaVersion       = $ejbcaVersion
+        EjbcaCas           = $cas
+        TargetCaName       = if ($target) { $target.TargetCaName } else { $null }
+        TargetCaVerdict    = if ($target) { $target.Verdict } else { $null }
+        KeyRecoveryEnabled = if ($keyRecovery) { $keyRecovery.Enabled } else { $null }
+        RestAvailable      = if ($rest) { [bool]$rest.Available } else { $null }
+        KraCount           = $kraCount
     }
 }

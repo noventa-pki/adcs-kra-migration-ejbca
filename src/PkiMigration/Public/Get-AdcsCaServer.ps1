@@ -40,8 +40,14 @@ function Get-AdcsCaServer {
                             $subjectDn = ([System.Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$der)).Subject
                         }
                     } catch { }
+                    $published = @()
+                    try {
+                        if ($child.Properties['certificateTemplates'].Count -gt 0) {
+                            $published = @($child.Properties['certificateTemplates'] | ForEach-Object { [string]$_ } | Where-Object { $_ })
+                        }
+                    } catch { }
                     $key = if ($config) { $config.ToLowerInvariant() } else { ("ad:$name").ToLowerInvariant() }
-                    $byConfig[$key] = [pscustomobject]@{ CaName = $name; DnsHost = $dns; Config = $config; SubjectDn = $subjectDn; Source = 'AD' }
+                    $byConfig[$key] = [pscustomobject]@{ CaName = $name; DnsHost = $dns; Config = $config; SubjectDn = $subjectDn; PublishedTemplates = $published; Source = 'AD' }
                 }
             }
         } catch { }
@@ -54,7 +60,7 @@ function Get-AdcsCaServer {
             $config = if ($dns) { "$dns\$name" } else { "$env:COMPUTERNAME\$name" }
             $key = $config.ToLowerInvariant()
             if (-not $byConfig.ContainsKey($key)) {
-                $byConfig[$key] = [pscustomobject]@{ CaName = $name; DnsHost = $dns; Config = $config; SubjectDn = $null; Source = 'Local' }
+                $byConfig[$key] = [pscustomobject]@{ CaName = $name; DnsHost = $dns; Config = $config; SubjectDn = $null; PublishedTemplates = @(); Source = 'Local' }
             }
         }
     } catch { }

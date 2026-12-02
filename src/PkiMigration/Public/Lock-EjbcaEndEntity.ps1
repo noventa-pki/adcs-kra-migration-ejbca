@@ -28,7 +28,8 @@ function Lock-EjbcaEndEntity {
     param(
         [Parameter(Mandatory)][string]$Username,
         [Parameter(Mandatory)][string]$Password,
-        [Parameter(Mandatory)][string]$SubjectDn,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$SubjectDn,
+        [AllowNull()][AllowEmptyString()][string]$SubjectAltName = '',
         [Parameter(Mandatory)][string]$BaseUri,
         [Parameter(Mandatory)][System.Security.Cryptography.X509Certificates.X509Certificate2]$ClientCertificate,
         [string]$CaName = 'ManagementCA',
@@ -38,7 +39,7 @@ function Lock-EjbcaEndEntity {
         [int]$TimeoutSeconds = 300
     )
 
-    Set-EjbcaEndEntityPassword -Username $Username -Password $Password -SubjectDn $SubjectDn -BaseUri $BaseUri `
+    Set-EjbcaEndEntityPassword -Username $Username -Password $Password -SubjectDn $SubjectDn -SubjectAltName $SubjectAltName -BaseUri $BaseUri `
         -ClientCertificate $ClientCertificate -CaName $CaName -CertProfile $CertProfile -EeProfile $EeProfile `
         -Status 40 -AllowUntrustedCertificate:$AllowUntrustedCertificate -TimeoutSeconds $TimeoutSeconds
 }

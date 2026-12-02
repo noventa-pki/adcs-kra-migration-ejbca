@@ -97,7 +97,7 @@ function Key([string]$s) { ([string]$s -replace '[^0-9A-Fa-f]', '').TrimStart('0
 $own = Resolve-EjbcaMigrationUsername -Username ([string]$item.EjbcaUsername) -SerialNumber ([string]$item.SerialNumber) -IssuerDn ([string]$item.IssuerDn) @soap
 $base = [ordered]@{
     Username = [string]$item.EjbcaUsername; Used = [string]$own.Used; Renamed = [bool]$own.Renamed; SerialNumber = [string]$item.SerialNumber; IssuerDn = [string]$item.IssuerDn
-    Present = $false; Status = $null; SubjectDn = $null; CaName = $null; CertificateProfile = $null; EndEntityProfile = $null
+    Present = $false; Status = $null; SubjectDn = $null; SubjectAltName = $null; CaName = $null; CertificateProfile = $null; EndEntityProfile = $null
     ReArmed = $false; ValidIssued = @(); Unknown = @(); NotToldApart = $false; Error = $null
 }
 if ($own.State -eq 'Free' -or $own.State -eq 'Renamed') { return [pscustomobject]$base }
@@ -105,7 +105,7 @@ $ee = Get-EjbcaEndEntity -Username $own.Used @soap
 $rows = @(Get-EjbcaArchivedCertificate -Username $own.Used @soap)
 $base.Present = $true
 $base.Status = $ee.Status
-$base.SubjectDn = [string]$ee.SubjectDn; $base.CaName = [string]$ee.CaName
+$base.SubjectDn = [string]$ee.SubjectDn; $base.SubjectAltName = [string]$ee.SubjectAltName; $base.CaName = [string]$ee.CaName
 $base.CertificateProfile = [string]$ee.CertificateProfile; $base.EndEntityProfile = [string]$ee.EndEntityProfile
 $base.ReArmed = ([int]$ee.Status -ne 40)
 $wanted = Key ([string]$item.SerialNumber)
@@ -177,7 +177,7 @@ foreach ($row in $rows) {
             if (-not $x.Present) { continue }
             if ($x.ReArmed) {
                 try {
-                    $l = Lock-EjbcaEndEntity -Username $x.Used -Password (New-PkiMigrationRunPassword) -SubjectDn $x.SubjectDn -CaName $x.CaName `
+                    $l = Lock-EjbcaEndEntity -Username $x.Used -Password (New-PkiMigrationRunPassword) -SubjectDn ([string]$x.SubjectDn) -SubjectAltName ([string]$x.SubjectAltName) -CaName $x.CaName `
                         -CertProfile $x.CertificateProfile -EeProfile $x.EndEntityProfile @soap
                     $x.Locked = [bool]$l.Success
                     if ($l.Success) {

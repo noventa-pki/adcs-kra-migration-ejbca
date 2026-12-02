@@ -467,6 +467,16 @@ try {
     throw "EJBCA WS pre-flight failed: $($_.Exception.Message)"
 }
 
+# Key recovery must be switched on in EJBCA System Configuration (and this certificate authorized to
+# use it), BEFORE any key is recovered from AD CS or imported.
+$krProbe = Test-EjbcaKeyRecovery -BaseUri $EjbcaBaseUri -ClientCertificate $warmCert `
+    -AllowUntrustedCertificate:$AllowUntrustedCertificate
+if (-not $krProbe.Ok) {
+    throw "$($krProbe.Detail) Nothing was imported."
+}
+if ($krProbe.Enabled -eq $true) { Write-Host "Key recovery: $($krProbe.Detail)" }
+else { Write-Warning "Key recovery: $($krProbe.Detail)" }
+
 # The right to revoke, BEFORE a key is recovered from AD CS or imported. Every recovery makes EJBCA issue
 # a certificate of its own around the key; it is a by-product nobody should use, so the run revokes it at
 # once (Get-EjbcaRecoveredKey). An administrator without that right would fail every key at its
@@ -1104,7 +1114,21 @@ $worker = {
                 # random one-time password, never stored - so it cannot be used for anything afterwards. It is
                 # never the operator's password: that one is not sent to EJBCA.
                 $eePassword = New-PkiMigrationRunPassword
-                $sp = Set-EjbcaEndEntityPassword -Username $e.EjbcaUsername -Password $eePassword -SubjectDn $ref.Subject `
+                $eeSubjectDn = [string]$ref.Subject
+                $eeSubjectAltName = ''
+                if ([string]::IsNullOrWhiteSpace($eeSubjectDn)) {
+                    # Empty-subject (SAN-only) certificate: preserve the SAN EJBCA stored on import.
+                    try {
+                        $eeInfo = Get-EjbcaEndEntity -Username $e.EjbcaUsername -BaseUri $Context.BaseUri -ClientCertificate $client `
+                            -AllowUntrustedCertificate:$Context.AllowUntrusted
+                        if ($eeInfo) {
+                            if ($eeInfo.SubjectAltName) { $eeSubjectAltName = [string]$eeInfo.SubjectAltName }
+                            if ($eeInfo.SubjectDn) { $eeSubjectDn = [string]$eeInfo.SubjectDn }
+                        }
+                    } catch { }
+                }
+                $sp = Set-EjbcaEndEntityPassword -Username $e.EjbcaUsername -Password $eePassword -SubjectDn $eeSubjectDn `
+                    -SubjectAltName $eeSubjectAltName `
                     -BaseUri $Context.BaseUri -ClientCertificate $client `
                     -CaName $caName -CertProfile $Context.CertProfile -EeProfile $Context.EeProfile `
                     -AllowUntrustedCertificate:$Context.AllowUntrusted -Transport $transport
@@ -1184,7 +1208,8 @@ $worker = {
                 # EJBCA leaves it in the key-recovery state, ready for another attempt with the password
                 # that was set: put it back to GENERATED, which is what a completed recovery leaves.
                 try {
-                    $lock = Lock-EjbcaEndEntity -Username $e.EjbcaUsername -Password $eePassword -SubjectDn $ref.Subject `
+                    $lock = Lock-EjbcaEndEntity -Username $e.EjbcaUsername -Password $eePassword -SubjectDn ([string]$eeSubjectDn) `
+                        -SubjectAltName ([string]$eeSubjectAltName) `
                         -BaseUri $Context.BaseUri -ClientCertificate $client -CaName $caName `
                         -CertProfile $Context.CertProfile -EeProfile $Context.EeProfile `
                         -AllowUntrustedCertificate:$Context.AllowUntrusted

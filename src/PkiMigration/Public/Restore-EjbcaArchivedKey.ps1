@@ -154,7 +154,7 @@ function Restore-EjbcaArchivedKey {
         # another attempt with the password that was set: "generated" is what a completed recovery leaves.
         if ($SkipEndEntityLock -or -not $ee) { return }
         try {
-            $lock = Lock-EjbcaEndEntity -Username $user -Password (New-PkiMigrationRunPassword) -SubjectDn $ee.SubjectDn -BaseUri $BaseUri `
+            $lock = Lock-EjbcaEndEntity -Username $user -Password (New-PkiMigrationRunPassword) -SubjectDn ([string]$ee.SubjectDn) -SubjectAltName ([string]$ee.SubjectAltName) -BaseUri $BaseUri `
                 -ClientCertificate $ClientCertificate -CaName $ee.CaName -CertProfile $ee.CertificateProfile -EeProfile $ee.EndEntityProfile `
                 -AllowUntrustedCertificate:$AllowUntrustedCertificate -TimeoutSeconds $TimeoutSeconds
             $result.EndEntityLocked = [bool]$lock.Success
@@ -218,7 +218,7 @@ function Restore-EjbcaArchivedKey {
             $keystorePasswordSecure = ConvertTo-SecureString -String $keystorePassword -AsPlainText -Force
             $result.PasswordGenerated = $true
         }
-        $sp = Set-EjbcaEndEntityPassword -Username $user -Password $eePassword -SubjectDn $ee.SubjectDn -BaseUri $BaseUri `
+        $sp = Set-EjbcaEndEntityPassword -Username $user -Password $eePassword -SubjectDn ([string]$ee.SubjectDn) -SubjectAltName ([string]$ee.SubjectAltName) -BaseUri $BaseUri `
             -ClientCertificate $ClientCertificate -CaName $ee.CaName -CertProfile $ee.CertificateProfile -EeProfile $ee.EndEntityProfile `
             -AllowUntrustedCertificate:$AllowUntrustedCertificate -TimeoutSeconds $TimeoutSeconds
         if (-not $sp.Success) { throw "Setting the password of end entity '$user' failed: $($sp.Output)" }

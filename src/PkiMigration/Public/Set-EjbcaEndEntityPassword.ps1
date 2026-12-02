@@ -34,7 +34,8 @@ function Set-EjbcaEndEntityPassword {
     param(
         [Parameter(Mandatory)][string]$Username,
         [Parameter(Mandatory)][string]$Password,
-        [string]$SubjectDn,
+        [AllowNull()][AllowEmptyString()][string]$SubjectDn,
+        [AllowNull()][AllowEmptyString()][string]$SubjectAltName = '',
         [string]$BaseUri,
         [System.Security.Cryptography.X509Certificates.X509Certificate2]$ClientCertificate,
         [string]$CaName = 'ManagementCA',
@@ -46,14 +47,17 @@ function Set-EjbcaEndEntityPassword {
         [int]$TimeoutSeconds = 300
     )
 
-    $useSoap = $BaseUri -and $ClientCertificate -and $SubjectDn
+    # An empty-subject (SAN-only) certificate has -SubjectDn '' explicitly supplied: stay on SOAP
+    # instead of falling back to the CLI path.
+    $useSoap = [bool]($BaseUri -and $ClientCertificate -and ($PSBoundParameters.ContainsKey('SubjectDn') -or $SubjectDn))
     if ($useSoap) {
         # values may come from certificate contents / user input - escape them for XML
         $eCaName = ConvertTo-SoapXmlText $CaName
         $eCertProfile = ConvertTo-SoapXmlText $CertProfile
         $eEeProfile = ConvertTo-SoapXmlText $EeProfile
         $ePassword = ConvertTo-SoapXmlText $Password
-        $eSubjectDn = ConvertTo-SoapXmlText $SubjectDn
+        $eSubjectDn = ConvertTo-SoapXmlText ([string]$SubjectDn)
+        $eSubjectAltName = ConvertTo-SoapXmlText ([string]$SubjectAltName)
         $eUsername = ConvertTo-SoapXmlText $Username
         $userData = @"
 <ws:editUser><arg0>
@@ -65,7 +69,7 @@ function Set-EjbcaEndEntityPassword {
 <password>$ePassword</password>
 <sendNotification>false</sendNotification>
 <status>$Status</status>
-<subjectAltName></subjectAltName>
+<subjectAltName>$eSubjectAltName</subjectAltName>
 <subjectDN>$eSubjectDn</subjectDN>
 <tokenType>USERGENERATED</tokenType>
 <username>$eUsername</username>
