@@ -1,6 +1,6 @@
 @{
     RootModule        = 'PkiMigration.psm1'
-    ModuleVersion     = '1.0.2'
+    ModuleVersion     = '1.0.3'
     GUID              = 'b3f2c9a1-7d4e-4c1a-9f2b-0a1b2c3d4e5f'
     Author            = 'PKI Migration PoC'
     CompanyName       = 'n/a'

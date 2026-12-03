@@ -12,6 +12,10 @@
     SHA-1/224/256/384/512 MAC or none - what OpenSSL, Java, EJBCA and Windows write. One RSA private
     key, two primes, with its CRT parameters. Anything else says so.
 
+    Either encoding of ASN.1: DER, and BER without lengths (each constructed element ended by two zero
+    octets) with OCTET STRINGs in segments - the form BouncyCastle stores a keystore in, which an EJBCA
+    that stores it that way answers a recovery with.
+
     The result's PrivateKey is the module's key object: its bytes are not a property (PowerShell would
     print them), and Clear() zeroes them - and the eight numbers the key was parsed into. Whoever called
     this clears the key when done with it.

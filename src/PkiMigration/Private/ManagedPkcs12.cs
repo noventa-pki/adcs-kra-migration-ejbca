@@ -2,6 +2,8 @@
 // in managed code. A private key is only ever a byte array here (RsaPrivateKey): nothing in this file
 // creates a CAPI or CNG key object, so no key container - and no key-container file in the operator's
 // profile - can come into existence for a key that passes through the module.
+// A keystore is read as DER or as BER (indefinite lengths, segmented OCTET STRINGs: how BouncyCastle stores
+// one, and what some EJBCA versions answer a recovery with); the module's own keystores are written as DER.
 // Compiled once per process by Get-PkiMigrationPkcs12.ps1 (Add-Type), with System.Numerics.
 // C# 5 only: Windows PowerShell 5.1 compiles Add-Type sources with the C# 5 compiler.
 using System;
@@ -104,6 +106,7 @@ namespace PkiMigration.ManagedPkcs12
     internal struct Tlv
     {
         public int Tag;      // -1 = absent
+        public int At;       // the tag octet itself
         public int Start;    // first content octet
         public int End;      // one past the last content octet
         public int Next;     // one past the last encoding octet
@@ -113,7 +116,14 @@ namespace PkiMigration.ManagedPkcs12
 
     internal static class Der
     {
-        public static Tlv Read(byte[] b, int p, int limit)
+        // The end of an indefinite-length encoding, and the octets of a segmented OCTET STRING, are found by
+        // walking their elements recursively. Nesting them deeper than this is refused instead of risking the
+        // stack; a keystore has a handful of levels.
+        internal const int MaxNesting = 32;
+
+        public static Tlv Read(byte[] b, int p, int limit) { return Read(b, p, limit, 0); }
+
+        static Tlv Read(byte[] b, int p, int limit, int nesting)
         {
             Tlv t = new Tlv();
             t.Tag = -1;
@@ -126,17 +136,39 @@ namespace PkiMigration.ManagedPkcs12
             if ((len & 0x80) != 0)
             {
                 int k = len & 0x7F;
-                if (k == 0 || k > 4 || q + k > limit)
-                    throw new FormatException("DER: indefinite or oversized length (not DER)");
+                if (k == 0)
+                {
+                    // BER, which PKCS#12 is defined with: no length, the constructed content ends at 00 00.
+                    // BouncyCastle stores a keystore this way; the DER writers give the length.
+                    if ((tag & 0x20) == 0) throw new FormatException("ASN.1: a primitive encoding cannot have an indefinite length");
+                    if (nesting >= MaxNesting) throw new FormatException("ASN.1: indefinite lengths are nested too deeply");
+                    q = EndOfContents(b, q, limit, nesting);
+                    t.Tag = tag;
+                    t.At = p;
+                    t.Start = p + 2;
+                    t.End = q;
+                    t.Next = q + 2;
+                    return t;
+                }
+                if (k > 4 || q + k > limit)
+                    throw new FormatException("DER: oversized or truncated length");
                 len = 0;
                 for (int i = 0; i < k; i++) len = (len << 8) | (b[q++] & 0xFF);
             }
             t.Tag = tag;
+            t.At = p;
             t.Start = q;
             t.End = q + len;
             t.Next = t.End;
             if (t.End > limit) throw new FormatException("DER: length beyond data");
             return t;
+        }
+
+        // Where the end-of-contents octets of an indefinite-length encoding begin
+        static int EndOfContents(byte[] b, int p, int limit, int nesting)
+        {
+            while (!(p + 2 <= limit && b[p] == 0x00 && b[p + 1] == 0x00)) p = Read(b, p, limit, nesting + 1).Next;
+            return p;
         }
 
         public static byte[] Bytes(byte[] b, Tlv t) { return Bytes(b, t.Start, t.End - t.Start); }
@@ -1075,6 +1107,55 @@ namespace PkiMigration.ManagedPkcs12
             return ct;
         }
 
+        /// <summary>For tests only: the same keystore the way BouncyCastle stores one, taken further - BER,
+        /// every constructed element without a length (ended by 00 00), every OCTET STRING longer than
+        /// <paramref name="segment"/> octets cut into pieces of that many (0: none cut).</summary>
+        public static byte[] ToBerForTest(byte[] pfx, int segment)
+        {
+            MemoryStream ms = new MemoryStream();
+            WriteBer(pfx, 0, pfx.Length, segment, ms);
+            return ms.ToArray();
+        }
+
+        // Writes the element at p into the stream; returns where the next one begins
+        static int WriteBer(byte[] b, int p, int limit, int segment, MemoryStream into)
+        {
+            Tlv t = Der.Read(b, p, limit);
+            if ((t.Tag & 0x20) != 0)
+            {
+                into.WriteByte((byte)t.Tag);
+                into.WriteByte(0x80);
+                for (int q = t.Start; q < t.End; ) q = WriteBer(b, q, t.End, segment, into);
+                into.WriteByte(0x00);
+                into.WriteByte(0x00);
+            }
+            else if (t.Tag == 0x04 && segment > 0 && t.End - t.Start > segment)
+            {
+                into.WriteByte(0x24);
+                into.WriteByte(0x80);
+                for (int s = t.Start; s < t.End; s += segment)
+                {
+                    int n = Math.Min(segment, t.End - s);
+                    into.WriteByte(0x04);
+                    if (n < 0x80) into.WriteByte((byte)n);
+                    else
+                    {
+                        into.WriteByte(0x82);
+                        into.WriteByte((byte)(n >> 8));
+                        into.WriteByte((byte)n);
+                    }
+                    into.Write(b, s, n);
+                }
+                into.WriteByte(0x00);
+                into.WriteByte(0x00);
+            }
+            else
+            {
+                into.Write(b, p, t.Next - p);
+            }
+            return t.Next;
+        }
+
         public static byte[] Sha1ChainForTest(byte[] first, int rounds) { return FastKdf.Sha1Chain(first, rounds); }
 
         /// <summary>Whether two keys are the same RSA private key: every parameter is compared.</summary>
@@ -1165,43 +1246,61 @@ namespace PkiMigration.ManagedPkcs12
 
         static byte[] ReadOctetString(byte[] b, int start, int end)
         {
-            Tlv t = Der.Read(b, start, end);
-            if (t.Tag == 0x04) return Der.Bytes(b, t);
-            if (t.Tag == 0x24)
+            MemoryStream ms = new MemoryStream();
+            if (!CollectOctets(b, Der.Read(b, start, end), ms, 0)) throw new FormatException("PKCS#12: OCTET STRING expected");
+            return ms.ToArray();
+        }
+
+        // The octets of an OCTET STRING that was read: BER may segment any of them, a salt or a MAC as well
+        static byte[] Octets(byte[] b, Tlv t) { return ReadOctetString(b, t.At, t.Next); }
+
+        // An OCTET STRING's octets: primitive, or constructed of segments that may be constructed again
+        // (BER: BouncyCastle cuts a long one into pieces of 1,000 octets).
+        static bool CollectOctets(byte[] b, Tlv t, MemoryStream into, int depth)
+        {
+            if (t.Tag == 0x04)
             {
-                MemoryStream ms = new MemoryStream();
-                for (int p = t.Start; p < t.End; )
-                {
-                    Tlv s = Der.Read(b, p, t.End);
-                    if (s.Tag != 0x04) throw new FormatException("PKCS#12: constructed OCTET STRING segment is not an OCTET STRING");
-                    byte[] x = Der.Bytes(b, s);
-                    ms.Write(x, 0, x.Length);
-                    p = s.Next;
-                }
-                return ms.ToArray();
+                byte[] x = Der.Bytes(b, t);
+                into.Write(x, 0, x.Length);
+                return true;
             }
-            throw new FormatException("PKCS#12: OCTET STRING expected");
+            if (t.Tag != 0x24) return false;
+            if (depth >= Der.MaxNesting) throw new FormatException("PKCS#12: an OCTET STRING is segmented too deeply");
+            for (int p = t.Start; p < t.End; )
+            {
+                Tlv s = Der.Read(b, p, t.End);
+                if (!CollectOctets(b, s, into, depth + 1)) throw new FormatException("PKCS#12: constructed OCTET STRING segment is not an OCTET STRING");
+                p = s.Next;
+            }
+            return true;
         }
 
         // [0] IMPLICIT OCTET STRING: primitive (0x80), or constructed as Windows writes it (0xA0 holding segments).
         static byte[] ReadImplicitOctets(byte[] b, Tlv t)
         {
-            if (t.Tag == 0x80) return Der.Bytes(b, t);
-            if (t.Tag == 0xA0)
+            MemoryStream ms = new MemoryStream();
+            if (!CollectImplicitOctets(b, t, ms, 0)) throw new FormatException("PKCS#12: encryptedContent expected");
+            return ms.ToArray();
+        }
+
+        static bool CollectImplicitOctets(byte[] b, Tlv t, MemoryStream into, int depth)
+        {
+            if (t.Tag == 0x24) return CollectOctets(b, t, into, depth);
+            if (t.Tag == 0x80 || t.Tag == 0x04)
             {
-                MemoryStream ms = new MemoryStream();
-                for (int p = t.Start; p < t.End; )
-                {
-                    Tlv s = Der.Read(b, p, t.End);
-                    byte[] x = (s.Tag == 0x04 || s.Tag == 0x80) ? Der.Bytes(b, s) : null;
-                    if (x == null) throw new FormatException("PKCS#12: unexpected segment in encryptedContent");
-                    ms.Write(x, 0, x.Length);
-                    p = s.Next;
-                }
-                return ms.ToArray();
+                byte[] x = Der.Bytes(b, t);
+                into.Write(x, 0, x.Length);
+                return true;
             }
-            if (t.Tag == 0x04) return Der.Bytes(b, t);
-            throw new FormatException("PKCS#12: encryptedContent expected");
+            if (t.Tag != 0xA0) return false;
+            if (depth >= Der.MaxNesting) throw new FormatException("PKCS#12: the encrypted content is segmented too deeply");
+            for (int p = t.Start; p < t.End; )
+            {
+                Tlv s = Der.Read(b, p, t.End);
+                if (!CollectImplicitOctets(b, s, into, depth + 1)) throw new FormatException("PKCS#12: unexpected segment in encryptedContent");
+                p = s.Next;
+            }
+            return true;
         }
 
         static void ParseSafeContents(byte[] sc, Pwd pwd, Pkcs12Content info)
@@ -1245,9 +1344,7 @@ namespace PkiMigration.ManagedPkcs12
                     Tlv epi = Der.Read(sc, value.Start, value.End);
                     int r = epi.Start;
                     Tlv alg = Der.Read(sc, r, epi.End); r = alg.Next;
-                    Tlv ct = Der.Read(sc, r, epi.End);
-                    if (ct.Tag != 0x04) throw new FormatException("PKCS#12: encrypted key is not an OCTET STRING");
-                    byte[] pkcs8 = DecryptScheme(sc, alg, Der.Bytes(sc, ct), pwd, 1, info.Schemes);
+                    byte[] pkcs8 = DecryptScheme(sc, alg, ReadOctetString(sc, r, epi.End), pwd, 1, info.Schemes);
                     info.Keys.Add(Wrap(ParseRsaKey(pkcs8, friendly, keyId)));
                 }
                 else if (id == OidKeyBag)
@@ -1272,7 +1369,7 @@ namespace PkiMigration.ManagedPkcs12
                 Tlv values = Der.Read(b, q, attr.End);
                 Tlv first = (values.Start < values.End) ? Der.Read(b, values.Start, values.End) : Tlv.None;
                 string oid = Der.ToOid(b, id);
-                if (oid == OidLocalKeyId && first.Tag == 0x04) keyId = Der.Bytes(b, first);
+                if (oid == OidLocalKeyId && (first.Tag == 0x04 || first.Tag == 0x24)) keyId = Octets(b, first);
                 else if (oid == OidFriendlyName && first.Tag != -1)
                 {
                     byte[] raw = Der.Bytes(b, first);
@@ -1296,9 +1393,7 @@ namespace PkiMigration.ManagedPkcs12
             Tlv algOid = Der.Read(pkcs8, algId.Start, algId.End);
             string alg = Der.ToOid(pkcs8, algOid);
             if (alg != OidRsaEncryption) throw new NotSupportedException("PKCS#12: only RSA private keys are supported, found " + alg);
-            Tlv octets = Der.Read(pkcs8, p, info.End);
-            if (octets.Tag != 0x04) throw new FormatException("PKCS#8: privateKey OCTET STRING expected");
-            byte[] rsa = Der.Bytes(pkcs8, octets);                       // the key in plain, once more
+            byte[] rsa = ReadOctetString(pkcs8, p, info.End);               // the key in plain, once more
             try
             {
                 RsaKeyEntry k = ParseRsaNumbers(rsa);
@@ -1406,7 +1501,7 @@ namespace PkiMigration.ManagedPkcs12
                 int sp = enc.Start;
                 Tlv encOid = Der.Read(b, sp, enc.End); sp = encOid.Next;
                 string scheme = Der.ToOid(b, encOid);
-                byte[] iv = (sp < enc.End) ? Der.Bytes(b, Der.Read(b, sp, enc.End)) : new byte[0];
+                byte[] iv = (sp < enc.End) ? ReadOctetString(b, sp, enc.End) : new byte[0];
                 SymmetricAlgorithm sa;
                 switch (scheme)
                 {
@@ -1417,7 +1512,7 @@ namespace PkiMigration.ManagedPkcs12
                     default: throw new NotSupportedException("PKCS#12: PBES2 cipher " + scheme + " is not supported");
                 }
                 schemes.Add("PBES2 " + CipherName(scheme) + " + PBKDF2-HMAC-" + HashName(prf) + ", " + iterations + " iterations");
-                byte[] key = Pbkdf2(pwd.Utf8, Der.Bytes(b, salt), iterations, keyLength, prf);
+                byte[] key = Pbkdf2(pwd.Utf8, Octets(b, salt), iterations, keyLength, prf);
                 try { return Transform(sa, key, iv, cipher, false); }
                 finally { Array.Clear(key, 0, key.Length); Array.Clear(iv, 0, iv.Length); }
             }
@@ -1429,7 +1524,7 @@ namespace PkiMigration.ManagedPkcs12
             int iterations2 = 1;
             if (s2 < prm.End) iterations2 = Der.ToInt32(b, Der.Read(b, s2, prm.End));
             byte[] bmp = pwd.Bmp;                                         // the password's bytes: Pwd zeroes them
-            byte[] saltBytes = Der.Bytes(b, salt2);
+            byte[] saltBytes = Octets(b, salt2);
             schemes.Add(PbeName(alg) + " (PKCS#12 KDF, SHA-1), " + iterations2 + " iterations");
 
             if (alg == OidPbeShaRc4128 || alg == OidPbeShaRc440)
@@ -1495,11 +1590,11 @@ namespace PkiMigration.ManagedPkcs12
             string hash = MacHash(Der.ToOid(pfx, Der.Read(pfx, algId.Start, algId.End)));
             schemes.Add("MAC HMAC-" + hash + ", " + iterations + " iterations");
             int size = HashSize(hash);
-            byte[] key = Pkcs12Kdf(hash, pwd.Bmp, Der.Bytes(pfx, macSalt), iterations, 3, size);
+            byte[] key = Pkcs12Kdf(hash, pwd.Bmp, Octets(pfx, macSalt), iterations, 3, size);
             try
             {
                 byte[] computed = Hmac(hash, key, content);
-                byte[] expected = Der.Bytes(pfx, digest);
+                byte[] expected = Octets(pfx, digest);
                 if (expected.Length != computed.Length) return false;
                 int diff = 0;
                 for (int i = 0; i < computed.Length; i++) diff |= computed[i] ^ expected[i];
